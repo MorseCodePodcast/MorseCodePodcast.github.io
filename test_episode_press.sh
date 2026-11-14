@@ -103,7 +103,7 @@ STUB
 
 teardown() {
   cd /; rm -rf "$TD"
-  unset FAIL_DATE BACKFILL_DATES REPAIR_PER_RUN METADATA_DOC
+  unset FAIL_DATE BACKFILL_DATES REPAIR_PER_RUN REPAIR_BUDGET_SECONDS METADATA_DOC
 }
 
 have_audio() { for w in "${WPM[@]}"; do printf ' %s.%s.WPM.mp3 ' "$1" "$w" >> "$EXISTING"; done; }
@@ -305,6 +305,73 @@ check "exits 0 instead of aborting the run" "$rc"
 check "warns about the bad value" "$(grep -q 'REPAIR_PER_RUN must be 0' "$TD/out" && echo 0 || echo 1)"
 check "presses today's ${#WPM[@]} variants" "$([[ $(grep -c "^$today\." "$UPLOADED") -eq ${#WPM[@]} ]] && echo 0 || echo 1)"
 check "repairs nothing" "$(grep -q "^2025-06-15\." "$UPLOADED" && echo 1 || echo 0)"
+teardown
+
+echo "the repair budget is spent -> repair stops early, today's episode still presses"
+# Wall clock, not a date count: a worst-case upload tail (3 attempts x 300s per
+# variant, six variants a date) at REPAIR_PER_RUN=20 can reach the 90-minute job
+# cap, and the commit and deploy steps still have to run after it.
+setup
+today=${DATES[6]}
+for d in "${DATES[@]}"; do
+  [[ $d == "$today" ]] && continue
+  have_audio "$d"; : > "$TD/work/_posts/$d-Post.md"
+done
+have_post 2025-06-15 "a published note"
+have_post 2025-06-14 "a published note"
+export REPAIR_BUDGET_SECONDS=0
+run && rc=0 || rc=$?
+check "exits 0" "$rc"
+check "presses today's ${#WPM[@]} variants" "$([[ $(grep -c "^$today\." "$UPLOADED") -eq ${#WPM[@]} ]] && echo 0 || echo 1)"
+check "uploads nothing else" "$([[ $(wc -l < "$UPLOADED") -eq ${#WPM[@]} ]] && echo 0 || echo 1)"
+check "says it stopped early" "$(grep -q 'repair budget of 0s spent' "$TD/out" && echo 0 || echo 1)"
+check "names the 2 skipped dates" "$(grep -q '2 repair date(s) skipped' "$TD/out" && echo 0 || echo 1)"
+# Otherwise the summary's "Repaired 0 this run" reads identically whether the
+# dates failed or were never attempted.
+check "surfaces the trip in the job summary" "$(grep -q 'budget was spent, so `2` date(s) were never attempted' "$TD/summary" && echo 0 || echo 1)"
+teardown
+
+echo "a mis-set REPAIR_BUDGET_SECONDS -> warns, keeps the default, still presses"
+# The budget is only ever read inside (( )), so an unvalidated 'abc' is a
+# variable name there: under set -u that killed the run at the top of the
+# repair loop, and '30s' or '1e3' errored and read as false, removing the
+# budget for the whole run.
+for bad in abc 30s; do
+  setup
+  today=${DATES[6]}
+  for d in "${DATES[@]}"; do
+    [[ $d == "$today" ]] && continue
+    have_audio "$d"; : > "$TD/work/_posts/$d-Post.md"
+  done
+  have_post 2025-06-15 "a published note"
+  export REPAIR_BUDGET_SECONDS=$bad
+  run && rc=0 || rc=$?
+  check "$bad exits 0 instead of dying in the repair loop" "$rc"
+  check "$bad names REPAIR_BUDGET_SECONDS" "$(grep -q 'REPAIR_BUDGET_SECONDS must be' "$TD/out" && echo 0 || echo 1)"
+  check "$bad still presses today's ${#WPM[@]} variants" "$([[ $(grep -c "^$today\." "$UPLOADED") -eq ${#WPM[@]} ]] && echo 0 || echo 1)"
+  check "$bad keeps the default budget, so the repair still runs" "$(grep -q 'repair budget of' "$TD/out" && echo 1 || echo 0)"
+  teardown
+done
+
+echo "a zero-padded REPAIR_BUDGET_SECONDS -> base 10, not octal"
+# 0100 is the fat-finger the zero-padded speeds (05, 10) invite, and it is a
+# valid budget rather than a bad shape -- exactly as REPAIR_PER_RUN=010 is.
+# bash inherits SECONDS from the environment, so the run starts its clock at
+# 70s: read as octal, 0100 is 64 and the guard trips; read as decimal it is
+# 100 and the repair proceeds. Offline, nothing else tells the two apart.
+setup
+today=${DATES[6]}
+for d in "${DATES[@]}"; do
+  [[ $d == "$today" ]] && continue
+  have_audio "$d"; : > "$TD/work/_posts/$d-Post.md"
+done
+have_post 2025-06-15 "a published note"
+export REPAIR_BUDGET_SECONDS=0100
+SECONDS=70 bash ./episode_press.sh "${WPM[@]}" > "$TD/out" 2>&1 && rc=0 || rc=$?
+check "exits 0" "$rc"
+check "presses today's ${#WPM[@]} variants" "$([[ $(grep -c "^$today\." "$UPLOADED") -eq ${#WPM[@]} ]] && echo 0 || echo 1)"
+check "does not trip a 64-second budget at 70s elapsed" "$(grep -q 'repair budget of' "$TD/out" && echo 1 || echo 0)"
+check "repairs 2025-06-15" "$([[ $(grep -c "^2025-06-15\." "$UPLOADED") -eq ${#WPM[@]} ]] && echo 0 || echo 1)"
 teardown
 
 echo "REPAIR_PER_RUN=0 -> a clean off switch, no repair and no gap report"

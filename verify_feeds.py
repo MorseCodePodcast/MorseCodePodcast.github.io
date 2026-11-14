@@ -20,10 +20,14 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+PODCAST = "{https://podcastindex.org/namespace/1.0}"
+# A feed's <podcast:guid> is UUIDv5 of its URL, per the Podcast Index spec.
+GUID_NS = uuid.UUID("ead4c236-bf58-58c6-a2c6-a6b28d128cb6")
 WPMS = ("05", "10", "15", "20", "25", "30")
 failures: list[str] = []
 warnings: list[str] = []
@@ -78,6 +82,15 @@ def main() -> int:
 
         check((ch.findtext("language") or "").strip() != "", f"{wpm}: empty <language>")
         check((ch.findtext("title") or "").strip() != "", f"{wpm}: empty <title>")
+        # The Liquid guidmap behind this is a lookup that misses silently: a 7th
+        # speed added to rss/ without a map entry would ship an empty
+        # <podcast:guid>, which registers the feed as a different show.
+        # Recomputed rather than shape-checked: a guid pasted from another
+        # speed is well-formed, and would merge two shows in Podcast Index.
+        guid = str(uuid.uuid5(GUID_NS,
+                              f"morsecodepodcast.github.io/rss/{wpm}WPM.xml"))
+        check((ch.findtext(f"{PODCAST}guid") or "").strip() == guid,
+              f"{wpm}: <podcast:guid> is not uuid5 of the feed URL ({guid})")
         art = ch.find(f"{ITUNES}image")
         check(art is not None and art.get("href", "").endswith(".png"),
               f"{wpm}: missing itunes:image")

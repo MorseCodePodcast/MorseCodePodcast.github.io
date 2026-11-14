@@ -10,10 +10,14 @@ wrong number, which is what broke downloads before.
 {%- assign lenkey = "length_" | append: include.wpm -%}
 {%- assign durkey = "duration_" | append: include.wpm -%}
 {%- assign art = site.url | append: "/assets/itunes.png" -%}
+{%- comment -%} Fixed UUIDv5 of each feed URL (Podcast Index spec). Constants on purpose: Liquid cannot compute UUIDv5, and a value that moves between builds registers as a new show. Never regenerate. {%- endcomment -%}
+{%- assign guidmap = "05=2b45a44e-de73-538f-85b5-ba3b6802bebb 10=401907ec-d354-5f76-bd69-3de4edef469d 15=72a2ae0f-9e88-575d-bea1-fe92cc32351f 20=345e3ad7-288b-5fb7-b0cb-c5fa38ebb874 25=e942685d-c4d8-5b7e-8440-f92c2dc63f26 30=4b358550-046e-5851-a467-a049a49ef057" | split: " " -%}
+{%- for pair in guidmap -%}{%- assign kv = pair | split: "=" -%}{%- if kv[0] == include.wpm -%}{%- assign feedguid = kv[1] -%}{%- endif -%}{%- endfor -%}
 <?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xml:lang="{{ site.lang }}">
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0" xml:lang="{{ site.lang }}">
 	<channel>
 		<atom:link href="{{ site.url }}/rss/{{ include.wpm }}WPM.xml" rel="self" type="application/rss+xml" />
+		<podcast:guid>{{ feedguid }}</podcast:guid>
 		<title>{{ site.title }} - {{ include.wpm }} WPM</title>
 		<description>{{ site.description | xml_escape }} This feed transmits at {{ include.wpm }} words per minute.</description>
 		<link>{{ site.url }}</link>
@@ -75,6 +79,7 @@ wrong number, which is what broke downloads before.
 				<itunes:image href="{{ art }}" />
 				<itunes:explicit>{% if post.explicit == "yes" %}true{% else %}false{% endif %}</itunes:explicit>
 				<itunes:block>{{ post.block }}</itunes:block>
+				<itunes:episodeType>full</itunes:episodeType>
 			</item>
 		{%- endif -%}
 		{%- endfor %}

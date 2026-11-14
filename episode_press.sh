@@ -6,15 +6,28 @@
 # for historical dates the 7-day window can no longer reach.
 # REPAIR_PER_RUN=N (default 3) additionally repairs the N newest dates that have
 # a post but no audio, after the window has been processed.
+# REPAIR_BUDGET_SECONDS=N (default 2700) stops STARTING new repair dates once the
+# run has been going N seconds. Never affects the window or today's episode.
 
 set -euo pipefail
 
 PODCAST_WPM=("$@")
 MAX_BACKFILL_DAYS=7
 # Dates with a post but no audio to repair per run, after the window. 0 is off.
-# Each date is ~67s for all six speeds, so this is the per-run cost knob.
+# Each date is ~20-35s for all six speeds (measured, run 46470522895), so this is
+# the per-run cost knob.
 REPAIR_PER_RUN=${REPAIR_PER_RUN:-3}
 MAX_REPAIR_PER_RUN=20
+# Wall clock for the repair phase alone, measured from the start of the run.
+# upload_with_retry is 3 attempts x 300s plus backoff, ~15min per upload and six
+# uploads a date, so a bad tail at REPAIR_PER_RUN=20 can reach the 90-minute job
+# cap and lose the commit and deploy steps. 45 minutes leaves the other half of
+# the cap to the backfill, the Jekyll build and the push. It mitigates that
+# overrun rather than eliminating it: the guard bounds when a repair date may
+# START, not when it finishes, so one pathological date can still add its own
+# tail on top of the budget.
+REPAIR_BUDGET_DEFAULT=2700
+REPAIR_BUDGET_SECONDS=${REPAIR_BUDGET_SECONDS:-$REPAIR_BUDGET_DEFAULT}
 
 # Track which items need derive tasks triggered
 ITEMS_TO_DERIVE=()
@@ -153,19 +166,35 @@ plan_dates() {
 # fatal. This used to be validated inside plan_dates, which gates the whole run
 # before any network call, so REPAIR_PER_RUN=30 meant today's episode was never
 # pressed. An optional repair knob must not stop the podcast.
-validate_repair_per_run() {
+validate_repair_knobs() {
   # 10# forces base 10: this repo writes speeds zero-padded (05, 10), so
   # REPAIR_PER_RUN=010 is a plausible fat-finger, and bash would otherwise read
   # it as octal and quietly repair 8 dates while the log said 010.
   if [[ $REPAIR_PER_RUN =~ ^[0-9]+$ ]] \
     && (( 10#$REPAIR_PER_RUN <= MAX_REPAIR_PER_RUN )); then
     REPAIR_PER_RUN=$((10#$REPAIR_PER_RUN))
+  else
+    echo "WARNING: REPAIR_PER_RUN must be 0..$MAX_REPAIR_PER_RUN," \
+      "got '$REPAIR_PER_RUN' -- repair disabled for this run, the window is" \
+      "pressed as usual" >&2
+    REPAIR_PER_RUN=0
+  fi
+
+  # Same shape check, same reason, and worse without it: the budget is only
+  # ever read inside (( )), where under set -u 'abc' is a variable name and
+  # kills the run at the top of the repair loop with a bash message that never
+  # names the knob, while '30s' and '1e3' error inside (( )) and read as false,
+  # silently removing the budget for the whole run.
+  # 0 stays legal and means "already spent", i.e. no repairs at all -- the same
+  # off switch REPAIR_PER_RUN=0 is.
+  if [[ $REPAIR_BUDGET_SECONDS =~ ^[0-9]+$ ]]; then
+    REPAIR_BUDGET_SECONDS=$((10#$REPAIR_BUDGET_SECONDS))
     return 0
   fi
-  echo "WARNING: REPAIR_PER_RUN must be 0..$MAX_REPAIR_PER_RUN," \
-    "got '$REPAIR_PER_RUN' -- repair disabled for this run, the window is" \
-    "pressed as usual" >&2
-  REPAIR_PER_RUN=0
+  echo "WARNING: REPAIR_BUDGET_SECONDS must be a whole number of seconds," \
+    "got '$REPAIR_BUDGET_SECONDS' -- falling back to" \
+    "${REPAIR_BUDGET_DEFAULT}s, the window is pressed as usual" >&2
+  REPAIR_BUDGET_SECONDS=$REPAIR_BUDGET_DEFAULT
 }
 
 # Check if episode exists on Archive.org. Answers from the prefetched set, and
@@ -187,12 +216,15 @@ all_episodes_exist() {
   return 0
 }
 
-# The REPAIR_PER_RUN newest repair candidates, and the full gap count.
+# The REPAIR_PER_RUN newest repair candidates, the full gap count, and how
+# many candidates the wall-clock budget cut off before they were attempted.
 REPAIR_DATES=()
 REPAIR_GAP=0
+REPAIR_SKIPPED=0
 
 # Fill REPAIR_DATES with the dates that have a post but incomplete audio --
-# i.e. a published feed entry whose enclosure 404s for everyone subscribed.
+# i.e. a post the sizeless-post skip keeps out of every feed, whose enclosure
+# still 404s for any client holding a stale entry from before the length=0 fix.
 #
 # NEWEST FIRST, deliberately: the feed only lists the newest 100 items that
 # have audio, so filling an old date is invisible to new subscribers. The repair
@@ -462,6 +494,12 @@ report_repair() {
       "audio on archive.org (was \`$REPAIR_GAP\` before the repair)."
     echo "Repaired \`$repaired\` this run, newest first," \
       "\`REPAIR_PER_RUN=$REPAIR_PER_RUN\`."
+    # Otherwise the line above reads the same whether the rest failed or was
+    # never attempted, and a budget trip is only visible in the step log.
+    if (( REPAIR_SKIPPED > 0 )); then
+      echo "Stopped early: the \`${REPAIR_BUDGET_SECONDS}s\` repair budget" \
+        "was spent, so \`$REPAIR_SKIPPED\` date(s) were never attempted."
+    fi
     if (( ${#REPAIR_FAILURES[@]} > 0 )); then
       echo ""
       echo "Repair failures, deliberately **not** fatal to the daily run:"
@@ -480,7 +518,7 @@ main() {
 
   # Before the network: a bad date list must fail without touching anything.
   plan_dates || exit 1
-  validate_repair_per_run
+  validate_repair_knobs
 
   echo "Morse Code Podcast Generator"
   echo "WPM variants: ${PODCAST_WPM[*]}"
@@ -515,9 +553,24 @@ main() {
   # targeted manual press stays exactly what was asked for.
   if [[ -z ${BACKFILL_DATES:-} ]] && (( REPAIR_PER_RUN > 0 )); then
     local failed_before=${#FAILED_UPLOADS[@]}
+    local attempted=0
 
     plan_repair
     for date in "${REPAIR_DATES[@]}"; do
+      # Only the repair may be cut short: the window and today's episode are
+      # already pressed above, and no historical date is worth losing the
+      # commit and deploy steps to the job cap. Not fatal, for the same reason
+      # REPAIR_FAILURES exists -- the next run picks these up.
+      if (( SECONDS >= REPAIR_BUDGET_SECONDS )); then
+        REPAIR_SKIPPED=$(( ${#REPAIR_DATES[@]} - attempted ))
+        echo ""
+        echo "WARNING: repair budget of ${REPAIR_BUDGET_SECONDS}s spent after" \
+          "${SECONDS}s -- stopping early," \
+          "$REPAIR_SKIPPED repair date(s) skipped," \
+          "the next run retries them" >&2
+        break
+      fi
+      ((attempted++)) || true
       echo ""
       echo "Repairing $date (post published, audio missing)"
       # process_date only returns non-zero before it uploads anything (no

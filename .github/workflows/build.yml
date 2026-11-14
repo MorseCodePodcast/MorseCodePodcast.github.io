@@ -97,12 +97,17 @@ jobs:
           S3_ACCESS: ${{ secrets.S3_ACCESS }}
           S3_SECRET: ${{ secrets.S3_SECRET }}
           # After the 7-day window, repair this many dates that have a post but
-          # no audio, newest first -- the enclosures existing subscribers keep
-          # retrying. ~67s per date, so 3 adds ~3 minutes to a run and works the
-          # 475-date gap off over months instead of one enormous push. 0 is off;
-          # anything above 20, or not a number, warns loudly and disables the
-          # repair -- an optional knob must never stop today's episode.
-          REPAIR_PER_RUN: 3
+          # no audio, newest first. 419 dates still have no audio; the
+          # sizeless-post skip keeps every one of them out of all six feeds, so
+          # nothing currently served points at them. The repair is for clients
+          # still holding a stale entry from before the length=0 fix, which is
+          # the only thing left retrying those enclosures. Measured ~20-35s
+          # per date (run 46470522895), so 20 is ~9-12 minutes: comfortably
+          # inside timeout-minutes: 90, and the gap closes in ~21 days instead
+          # of ~140. 0 is off; anything above 20, or not a number, warns loudly
+          # and disables the repair -- an optional knob must never stop today's
+          # episode.
+          REPAIR_PER_RUN: 20
         run: ./episode_press.sh 05 10 15 20 25 30
 
       # Writes the true size/duration of every episode into post front matter.
