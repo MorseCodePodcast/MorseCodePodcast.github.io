@@ -14,7 +14,8 @@ set -euo pipefail
 PODCAST_WPM=("$@")
 MAX_BACKFILL_DAYS=7
 # Dates with a post but no audio to repair per run, after the window. 0 is off.
-# Each date is ~20-35s for all six speeds (measured, run 46470522895), so this is
+# Each date is ~43s for all six speeds (measured over 20 repairs, run
+# 46493165549; a 3-repair run averaged ~26s, so budget the higher figure), so this is
 # the per-run cost knob.
 REPAIR_PER_RUN=${REPAIR_PER_RUN:-3}
 MAX_REPAIR_PER_RUN=20

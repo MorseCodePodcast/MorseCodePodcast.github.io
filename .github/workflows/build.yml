@@ -101,10 +101,11 @@ jobs:
           # sizeless-post skip keeps every one of them out of all six feeds, so
           # nothing currently served points at them. The repair is for clients
           # still holding a stale entry from before the length=0 fix, which is
-          # the only thing left retrying those enclosures. Measured ~20-35s
-          # per date (run 46470522895), so 20 is ~9-12 minutes: comfortably
-          # inside timeout-minutes: 90, and the gap closes in ~21 days instead
-          # of ~140. 0 is off; anything above 20, or not a number, warns loudly
+          # the only thing left retrying those enclosures. Measured ~43s per
+          # date over 20 repairs (run 46493165549), i.e. ~14 minutes for the
+          # window plus the repairs, in a 15m36s run: comfortably inside
+          # timeout-minutes: 90, and the gap closes in ~21 days instead of
+          # ~140. 0 is off; anything above 20, or not a number, warns loudly
           # and disables the repair -- an optional knob must never stop today's
           # episode.
           REPAIR_PER_RUN: 20
