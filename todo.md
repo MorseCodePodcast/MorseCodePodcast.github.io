@@ -12,7 +12,6 @@ tags: []
 ## Pending <!-- the-desk:filter project:MorseCodePodcast.github.io status:pending -->
 
 - [ ] 475 dates x 6 speeds have no audio on archive.org (Oct 2024 - Jan 2026) (MorseCodePodcast_github_io-e9n) <!-- tw:c1c3e475-141e-4b1c-a7db-a02321b43615 -->
-- [ ] Feed GUIDs are identical across all six WPM feeds (MorseCodePodcast_github_io-f9t) <!-- tw:04252f7e-9018-4fe3-bd0f-d26e36925ef6 -->
 
 ## Blocked <!-- the-desk:filter project:MorseCodePodcast.github.io status:pending +BLOCKED -->
 
